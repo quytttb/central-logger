@@ -66,6 +66,14 @@ ngưỡng luôn chỉ đọc trong Central.
 
 **`decimals` (tùy chọn, ANALOG):** số chữ số thập phân hiển thị cho giá trị analog. Integer, range **0–6**, **default 4** khi vắng mặt. Central clamp vào [0,6], lưu `logger_sensor.decimals`, và dùng cho bảng/thẻ sensor live, History, CSV export, và tooltip biểu đồ trending. DI/DO bỏ qua (hiển thị ON/OFF). Field này **additive**, backward-compatible: firmware cũ không gửi → Central dùng 4.
 
+**`analog_ids` / `parent_id` / `di_type` (tùy chọn, DI — additive):**
+- `data-logger` xuất cho cảm biến `DI` **active** khi DI được gắn với analog:
+  - `analog_ids`: mảng int các `sensor_id` ANALOG **active** đang gắn, theo thứ tự link; luôn là mảng (có thể rỗng nếu chưa gắn).
+  - `parent_id`: `sensor_id` của analog đầu tiên trong `analog_ids`; vắng khi `analog_ids` rỗng.
+  - `di_type`: mã trạng thái TT10 lấy từ link của `parent_id`; vắng khi không có link hoặc link không có mã.
+- DI **inactive**, ANALOG và DO không nhận các khóa này.
+- Backward-compatible: nguồn cũ/Central cũ bỏ qua; Central mới dùng để ghép nhãn attach-DI và mã TT10. Khi vắng khóa, Central giữ hiển thị ON/OFF generic và **không** tự suy diễn mã TT10.
+
 **Không có trong snapshot:** `rest_api_token` — [provision QR](provision-qr-v1.md).
 
 **Không gửi khi POST:** `logger_serial`, `cloud_enabled`, `cloud_endpoint` — edge trả **422** (`extra=forbid`).
