@@ -8,7 +8,7 @@ CPack DEB: [`cmake/CPackOptions.cmake`](../cmake/CPackOptions.cmake).
 | [`linux/`](linux/) | `cpack_deb.sh`, `deploy.sh` | `dist/central-logger-app_<ver>_amd64.deb` |
 | [`windows/`](windows/) | `build_installer.ps1`, `deploy.ps1` | `installer_build/CentralLoggerSetup.exe` |
 
-**CI:** push `main` → `dev-build.yml` (artifact dev); tag `v*.*.*` → `build-release.yml` (GitHub Release).
+**CI:** push `main` → `dev-build.yml` (artifact dev kèm `SHA256SUMS-*.txt`); tag `v*.*.*` → `build-release.yml` (GitHub Release). `build-release.yml` tái sử dụng artifact Dev Build của đúng commit/tag nếu cả hai gói còn hạn và version khớp; nếu không thì build từ tag. Artifact được xác minh SHA-256 + định danh trước khi phát hành.
 
 ---
 
@@ -32,7 +32,7 @@ python3 packaging/linux/bump_version.py show
 python3 packaging/linux/bump_version.py bump patch
 ```
 
-Re-build khi tag đã có (không đổi git): GitHub → Actions → **Build Release** → Run workflow → nhập `v0.1.0`.
+Re-build khi tag đã có (không đổi git): GitHub → Actions → **Build Release** → Run workflow → nhập tag (vd `v0.3.1`). Mặc định workflow tái sử dụng artifact Dev Build của đúng commit/tag nếu dùng được; bật `rebuild=true` để buộc build lại từ tag.
 
 ---
 

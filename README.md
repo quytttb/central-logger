@@ -66,8 +66,11 @@ Chi tiết Linux + Windows + phát hành: [`packaging/README.md`](packaging/READ
 | Workflow | Khi chạy | Kết quả |
 |----------|----------|---------|
 | `ci.yml` | push / PR `main` | `cmake` Debug + `ctest` |
-| `dev-build.yml` | push `main` | artifact `.deb` + `CentralLoggerSetup.exe` |
-| `build-release.yml` | tag `v*.*.*` | GitHub Release |
+| `dev-build.yml` | push `main` | artifact `.deb` + `CentralLoggerSetup.exe` kèm checksum |
+| `build-release.yml` | tag `v*.*.*` | GitHub Release; tái sử dụng artifact Dev Build của đúng commit/tag nếu còn hạn và version khớp, nếu không thì build từ tag (`rebuild=true` buộc build lại) |
+
+`build-release.yml` xác minh SHA-256 và định danh gói `.deb` trước khi phát
+hành, đồng thời giữ kiểm tra tag vẫn trỏ đúng commit đã kiểm thử.
 
 **Release (bump → tag → push):** `./packaging/linux/deploy.sh` hoặc `.\packaging\windows\deploy.ps1`
 

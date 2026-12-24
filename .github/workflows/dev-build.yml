@@ -83,11 +83,22 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: ctest --test-dir "$RUNNER_TEMP/central-logger-deb" --output-on-failure
 
+      - name: Record .deb checksum
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum "central-logger-app_${VERSION}_amd64.deb" > SHA256SUMS-deb.txt
+
       - name: Upload .deb artifact
         uses: actions/upload-artifact@v7
         with:
           name: central-logger-dev-deb-${{ github.sha }}
-          path: dist/central-logger-app_${{ steps.meta.outputs.version }}_amd64.deb
+          path: |
+            dist/central-logger-app_${{ steps.meta.outputs.version }}_amd64.deb
+            dist/SHA256SUMS-deb.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -151,10 +162,19 @@ jobs:
           CL_MINGW_DIR: ${{ env.IQTA_TOOLS }}/mingw1310_64
         run: ${{ github.workspace }}/packaging/windows/build_installer.ps1
 
+      - name: Record installer checksum
+        shell: pwsh
+        run: |
+          $file = "packaging/windows/installer_build/CentralLoggerSetup.exe"
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  CentralLoggerSetup.exe" | Set-Content packaging/windows/installer_build/SHA256SUMS-exe.txt -Encoding ascii
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@v7
         with:
           name: central-logger-dev-exe-${{ github.sha }}
-          path: packaging/windows/installer_build/CentralLoggerSetup.exe
+          path: |
+            packaging/windows/installer_build/CentralLoggerSetup.exe
+            packaging/windows/installer_build/SHA256SUMS-exe.txt
           if-no-files-found: error
           retention-days: 7

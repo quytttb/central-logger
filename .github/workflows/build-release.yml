@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag (e.g. v0.1.0)"
+        description: "Existing release tag (e.g. v0.3.1)"
         required: true
         type: string
+      rebuild:
+        description: "Ignore the Dev Build artifacts and rebuild from the tag"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: build-release-${{ github.event.inputs.tag || github.ref_name }}
@@ -23,16 +28,21 @@ env:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   prepare:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     outputs:
       source_sha: ${{ steps.meta.outputs.source_sha }}
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      reuse: ${{ steps.reuse.outputs.reuse }}
+      dev_run_id: ${{ steps.reuse.outputs.dev_run_id }}
+      dev_run_url: ${{ steps.reuse.outputs.dev_run_url }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -60,14 +70,177 @@ jobs:
           fi
           SOURCE_SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"
           VERSION="${TAG#v}"
+          # Dev Build packages use the version declared in CMakeLists.txt.
+          # Reuse is only valid when that version already matches the tag.
+          DECLARED_VERSION="$(git show "${SOURCE_SHA}:CMakeLists.txt" \
+            | sed -nE 's/^project\(central_logger VERSION ([0-9.]+).*/\1/p' | head -n1)"
+          VERSION_MATCHES=false
+          if [[ -n "${DECLARED_VERSION}" && "${DECLARED_VERSION}" == "${VERSION}" ]]; then
+            VERSION_MATCHES=true
+          fi
           {
             echo "source_sha=${SOURCE_SHA}"
             echo "tag=${TAG}"
             echo "version=${VERSION}"
+            echo "version_matches=${VERSION_MATCHES}"
           } >> "${GITHUB_OUTPUT}"
+
+      # Reuse the Dev Build artifacts only when both packages were built from the
+      # exact commit the release tag points to and their version matches the tag.
+      - name: Find reusable Dev Build artifacts
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.meta.outputs.source_sha }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_MATCHES: ${{ steps.meta.outputs.version_matches }}
+          FORCE_REBUILD: ${{ inputs.rebuild || 'false' }}
+        run: |
+          set -euo pipefail
+          REUSE=false
+          RUN_ID=""
+          RUN_URL=""
+
+          if [[ "${FORCE_REBUILD}" == "true" ]]; then
+            echo "Rebuild requested; ignoring Dev Build artifacts."
+          elif [[ "${VERSION_MATCHES}" != "true" ]]; then
+            echo "Tagged source does not declare version ${VERSION} in CMakeLists.txt; release will build from tag."
+          else
+            DEB="central-logger-dev-deb-${SHA}"
+            EXE="central-logger-dev-exe-${SHA}"
+            RUNS="$(gh api \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/dev-build.yml/runs?head_sha=${SHA}&status=success&per_page=20")"
+
+            while read -r ID URL; do
+              [[ -n "${ID}" ]] || continue
+              COUNT="$(gh api \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${ID}/artifacts?per_page=100" \
+                | jq --arg deb "${DEB}" --arg exe "${EXE}" \
+                '[.artifacts[] | select((.name == $deb or .name == $exe) and (.expired | not)) | .name] | unique | length')"
+              if [[ "${COUNT}" -eq 2 ]]; then
+                REUSE=true
+                RUN_ID="${ID}"
+                RUN_URL="${URL}"
+                break
+              fi
+            done < <(jq -r '.workflow_runs[] | "\(.id) \(.html_url)"' <<< "${RUNS}")
+          fi
+
+          {
+            echo "reuse=${REUSE}"
+            echo "dev_run_id=${RUN_ID}"
+            echo "dev_run_url=${RUN_URL}"
+          } >> "${GITHUB_OUTPUT}"
+          if [[ "${REUSE}" == "true" ]]; then
+            echo "Reusing Dev Build run ${RUN_URL}"
+          else
+            echo "No reusable Dev Build artifacts for ${SHA}; release will build from tag."
+          fi
+
+  reuse:
+    needs: prepare
+    if: needs.prepare.outputs.reuse == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+
+      - name: Verify checked-out source commit
+        env:
+          EXPECTED_SHA: ${{ needs.prepare.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${EXPECTED_SHA}"
+
+      - name: Download Dev Build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          for name in \
+            "central-logger-dev-deb-${{ needs.prepare.outputs.source_sha }}" \
+            "central-logger-dev-exe-${{ needs.prepare.outputs.source_sha }}"; do
+            gh run download "${{ needs.prepare.outputs.dev_run_id }}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --name "${name}" \
+              --dir release-assets
+          done
+
+      - name: Verify Dev Build packages, checksums and identity
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          EXPECTED_SHA: ${{ needs.prepare.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          shopt -s nullglob
+          debs=( *.deb )
+          if [[ ${#debs[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one .deb in Dev Build artifact, got ${#debs[@]}" >&2
+            exit 1
+          fi
+          deb="${debs[0]}"
+          expected_deb="central-logger-app_${VERSION}_amd64.deb"
+          if [[ "${deb}" != "${expected_deb}" ]]; then
+            echo "::error::Dev Build package ${deb} does not match tag version/arch ${expected_deb}; rerun with rebuild=true to rebuild from the tag" >&2
+            exit 1
+          fi
+          exe="CentralLoggerSetup.exe"
+          if [[ ! -s "${exe}" ]] || [[ "$(head -c 2 "${exe}")" != "MZ" ]]; then
+            echo "::error::Missing or invalid Windows installer in Dev Build artifact" >&2
+            exit 1
+          fi
+          if [[ ! -f SHA256SUMS-deb.txt ]] || [[ "$(wc -l < SHA256SUMS-deb.txt)" -ne 1 ]]; then
+            echo "::error::Missing or malformed SHA256SUMS-deb.txt" >&2
+            exit 1
+          fi
+          expected_deb_line="$(sha256sum "${deb}")"
+          if [[ "$(tr -d '\r' < SHA256SUMS-deb.txt)" != "${expected_deb_line}" ]]; then
+            echo "::error::Checksum entry does not match ${deb}" >&2
+            exit 1
+          fi
+          sha256sum --check --strict SHA256SUMS-deb.txt
+          if [[ ! -f SHA256SUMS-exe.txt ]] || [[ "$(wc -l < SHA256SUMS-exe.txt)" -ne 1 ]]; then
+            echo "::error::Missing or malformed SHA256SUMS-exe.txt" >&2
+            exit 1
+          fi
+          expected_exe_line="$(sha256sum "${exe}")"
+          if [[ "$(tr -d '\r' < SHA256SUMS-exe.txt)" != "${expected_exe_line}" ]]; then
+            echo "::error::Checksum entry does not match ${exe}" >&2
+            exit 1
+          fi
+          sha256sum --check --strict SHA256SUMS-exe.txt
+          pkg="$(dpkg-deb -f "${deb}" Package)"
+          ver="$(dpkg-deb -f "${deb}" Version)"
+          arch="$(dpkg-deb -f "${deb}" Architecture)"
+          if [[ "${pkg}" != "central-logger-app" || "${ver}" != "${VERSION}" || "${arch}" != "amd64" ]]; then
+            echo "::error::Package identity mismatch: package=${pkg} version=${ver} arch=${arch}" >&2
+            exit 1
+          fi
+          echo "Verified Dev Build packages for tag version ${VERSION} at commit ${EXPECTED_SHA}"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-packages
+          path: |
+            release-assets/central-logger-app_${{ needs.prepare.outputs.version }}_amd64.deb
+            release-assets/CentralLoggerSetup.exe
+            release-assets/SHA256SUMS-deb.txt
+            release-assets/SHA256SUMS-exe.txt
+          if-no-files-found: error
+          retention-days: 14
 
   build-deb:
     needs: prepare
+    if: needs.prepare.outputs.reuse != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -136,6 +309,7 @@ jobs:
 
   build-exe:
     needs: prepare
+    if: needs.prepare.outputs.reuse != 'true'
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -223,7 +397,11 @@ jobs:
           retention-days: 14
 
   release:
-    needs: [prepare, build-deb, build-exe]
+    needs: [prepare, reuse, build-deb, build-exe]
+    if: |
+      !cancelled()
+      && needs.prepare.result == 'success'
+      && (needs.reuse.result == 'success' || (needs.build-deb.result == 'success' && needs.build-exe.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -234,16 +412,30 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Verify package checksums and source tag
+      - name: Verify release packages, checksums and source tag
         shell: bash
         env:
           EXPECTED_SHA: ${{ needs.prepare.outputs.source_sha }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           cd release-assets
+          deb="central-logger-app_${VERSION}_amd64.deb"
+          exe="CentralLoggerSetup.exe"
+          if [[ ! -f "${deb}" ]] || [[ ! -s "${exe}" ]]; then
+            echo "::error::Missing expected release packages: ${deb} / ${exe}" >&2
+            exit 1
+          fi
           sha256sum --check --strict SHA256SUMS-deb.txt
           sha256sum --check --strict SHA256SUMS-exe.txt
+          pkg="$(dpkg-deb -f "${deb}" Package)"
+          ver="$(dpkg-deb -f "${deb}" Version)"
+          arch="$(dpkg-deb -f "${deb}" Architecture)"
+          if [[ "${pkg}" != "central-logger-app" || "${ver}" != "${VERSION}" || "${arch}" != "amd64" ]]; then
+            echo "::error::Package identity mismatch: package=${pkg} version=${ver} arch=${arch}" >&2
+            exit 1
+          fi
           echo "Verified release source: ${TAG} -> ${EXPECTED_SHA}"
 
       - name: Confirm release tag still resolves to tested commit
