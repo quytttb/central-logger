@@ -325,7 +325,7 @@ jobs:
           echo "PATH=$($filtered -join ';')" >> $env:GITHUB_ENV
 
       - name: Setup CMake and Ninja
-        uses: lukka/get-cmake@30aea713799f46b5b60e60f5fa83f849abd52c22 # v3.x
+        uses: lukka/get-cmake@bfa51c43844b33e09e8759b33b95d6b66f879944 # v3.x
         with:
           cmakeVersion: "~3.28.0"
           ninjaVersion: latest
